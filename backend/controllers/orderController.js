@@ -2,6 +2,7 @@ import orderModel from "../models/orderModel.js";
 import userModel from "../models/userModel.js";
 import Stripe from 'stripe'
 import razorpay from 'razorpay'
+import { isOrderOwnedByUser } from "../utils/paymentValidation.js"
 
 // global variables
 const currency = 'inr'
@@ -167,21 +168,49 @@ const placeOrderRazorpay = async (req,res) => {
 
 const verifyRazorpay = async (req,res) => {
     try {
-        
-        const { userId, razorpay_order_id  } = req.body
+        // authUser middleware sets userId from the verified JWT.
+        const { userId, razorpay_order_id } = req.body
 
-        const orderInfo = await razorpayInstance.orders.fetch(razorpay_order_id)
-        if (orderInfo.status === 'paid') {
-            await orderModel.findByIdAndUpdate(orderInfo.receipt,{payment:true});
-            await userModel.findByIdAndUpdate(userId,{cartData:{}})
-            res.json({ success: true, message: "Payment Successful" })
-        } else {
-             res.json({ success: false, message: 'Payment Failed' });
+        if (!razorpay_order_id) {
+            return res.status(400).json({
+                success: false,
+                message: "Missing payment order ID"
+            });
         }
 
+        const orderInfo = await razorpayInstance.orders.fetch(razorpay_order_id)
+
+        if (orderInfo.status !== 'paid') {
+            return res.status(400).json({
+                success: false,
+                message: 'Payment Failed'
+            });
+        }
+
+        // The Razorpay receipt is the local order ID created at checkout.
+        const localOrder = await orderModel.findById(orderInfo.receipt)
+
+        if (!isOrderOwnedByUser(localOrder, userId)) {
+            return res.status(403).json({
+                success: false,
+                message: "Order ownership verification failed"
+            });
+        }
+
+        if (localOrder.payment) {
+            return res.json({
+                success: true,
+                message: "Payment Already Verified"
+            });
+        }
+
+        await orderModel.findByIdAndUpdate(orderInfo.receipt, { payment: true })
+        await userModel.findByIdAndUpdate(userId, { cartData: {} })
+
+        return res.json({ success: true, message: "Payment Successful" })
     } catch (error) {
         console.log(error)
-        res.json({success:false,message:error.message})
+        return res.status(500).json({ success: false, message: "Payment verification failed" })
     }
 }
 
